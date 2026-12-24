@@ -17,14 +17,14 @@
 
 給一個社區的住戶用的小論壇，規模以一百人左右為準。住戶用 Google 帳號登入，註冊後要經過審核才能使用。功能刻意保持精簡：公告、文章與回覆（都可以附圖）、文件下載，以及新增公告、上傳文件、管理成員的後台。
 
-這支 repo 是後端，用 Flask 寫，資料存在 PostgreSQL。前端在另一支 repo [`minyou-t-forum-web`](https://github.com/minyou-t-forum/minyou-t-forum-web)，兩者只透過這裡的 JSON API 溝通。
+這支 repo 是後端，用 Flask 寫，資料存在 PostgreSQL。前端在另一支 repo [`lkk-t-forum-web`](https://github.com/lkk-t-forum/lkk-t-forum-web)，兩者只透過這裡的 JSON API 溝通。
 
 ### 系統架構
 
 ```
 minyou-t-forum/                 總覽用的 repo，把下面兩支掛在一起，本身不部署
 ├── minyou-t-forum-backend/     ← 這支 repo：Flask API，部署在 Render
-└── minyou-t-forum-web/         前端：靜態網頁，部署在 GitHub Pages
+└── lkk-t-forum-web/            前端：靜態網頁，部署在 GitHub Pages
 ```
 
 ```
@@ -280,7 +280,7 @@ cp .env.example .env
 .venv/bin/python app.py
 ```
 
-服務在 `http://localhost:5180`，資料表會在啟動時自動建好。打開 `http://localhost:5180/health`，看到 `{"status":"ok","version":"…"}` 就是起來了。接著照 [`minyou-t-forum-web`](https://github.com/minyou-t-forum/minyou-t-forum-web) 的說明啟動前端。
+服務在 `http://localhost:5180`，資料表會在啟動時自動建好。打開 `http://localhost:5180/health`，看到 `{"status":"ok","version":"…"}` 就是起來了。接著照 [`lkk-t-forum-web`](https://github.com/lkk-t-forum/lkk-t-forum-web) 的說明啟動前端。
 
 ## Part B. 部署到 Render
 
@@ -345,14 +345,14 @@ The two parts are deliberately separate; don't cross-read them. The report is ba
 
 A small forum for the residents of one community, sized for about a hundred people. Residents sign in with a Google account and must be reviewed after registering. The feature set is deliberately small: announcements, posts and replies (both can carry pictures), document downloads, and an admin page for adding announcements, uploading documents and managing members.
 
-This repo is the backend, written with Flask and storing data in PostgreSQL. The frontend lives in a separate repo, [`minyou-t-forum-web`](https://github.com/minyou-t-forum/minyou-t-forum-web); the two talk only through the JSON API here.
+This repo is the backend, written with Flask and storing data in PostgreSQL. The frontend lives in a separate repo, [`lkk-t-forum-web`](https://github.com/lkk-t-forum/lkk-t-forum-web); the two talk only through the JSON API here.
 
 ### System Architecture
 
 ```
 minyou-t-forum/                 Overview repo that mounts the two below; never deployed itself
 ├── minyou-t-forum-backend/     ← this repo: Flask API, deployed on Render
-└── minyou-t-forum-web/         Frontend: static pages, deployed on GitHub Pages
+└── lkk-t-forum-web/            Frontend: static pages, deployed on GitHub Pages
 ```
 
 ```
@@ -608,7 +608,7 @@ Open `.env` and fill in two values; the defaults are fine for the rest (the defa
 .venv/bin/python app.py
 ```
 
-The service runs at `http://localhost:5180`, and the tables are created on start-up. Open `http://localhost:5180/health`; `{"status":"ok","version":"…"}` means it is up. Then follow [`minyou-t-forum-web`](https://github.com/minyou-t-forum/minyou-t-forum-web) to start the frontend.
+The service runs at `http://localhost:5180`, and the tables are created on start-up. Open `http://localhost:5180/health`; `{"status":"ok","version":"…"}` means it is up. Then follow [`lkk-t-forum-web`](https://github.com/lkk-t-forum/lkk-t-forum-web) to start the frontend.
 
 ## Part B. Deploying to Render
 
