@@ -4,8 +4,9 @@ import threading
 
 import psycopg
 
+from app import create_app
 from auth_utils import guard
-from auth_utils.guard import RateLimiter, WriteLimit
+from auth_utils.guard import RateLimiter, SmallChange, WriteLimit
 from conftest import ADMIN_EMAIL
 
 ENTRY = {"title": "標題", "body": "內文"}
@@ -113,6 +114,50 @@ def test_posting_at_the_same_moment_cannot_slip_past_the_limit(add_member, app, 
     for thread in threads:
         thread.join()
     assert sorted(results) == [201, 201] + [429] * 6
+
+
+def test_daily_download_limit(add_member, client, config, documents_dir, monkeypatch):
+    monkeypatch.setattr(guard, "DOWNLOAD_BYTES_PER_DAY", 150_000)
+    (documents_dir / "社區公約.pdf").write_bytes(b"x" * 100_000)
+    file_id = client.get("/documents").get_json()["items"][0]["id"]
+    resident = add_member("resident@example.com")
+    other = add_member("other@example.com")
+
+    path = f"/documents/{file_id}/download"
+    assert [resident.get(path).status_code for _ in range(2)] == [200, 200]
+    blocked = resident.get("/posts")  # 不只下載，什麼都先不能拿
+    assert blocked.status_code == 429
+    assert blocked.get_json()["code"] == "download_limited"
+    assert "24 小時" in blocked.get_json()["error"]
+    assert int(blocked.headers["Retry-After"]) > 86000
+    assert other.get(path).status_code == 200  # 各算各的
+    assert [client.get(path).status_code for _ in range(3)] == [200] * 3  # 管理員不限
+
+    # 服務休眠後醒來、重新啟動，都不會從頭算
+    headers = {"Authorization": f"Bearer {resident.session_token}"}
+    assert create_app(config).test_client().get("/posts", headers=headers).status_code == 429
+
+    with psycopg.connect(config.database_url) as conn:
+        conn.execute("UPDATE download_usage SET since = now() - interval '25 hours'")
+    assert [resident.get(path).status_code for _ in range(3)] == [200, 200, 429]  # 過了一天，重新算
+
+
+def test_small_responses_are_saved_in_batches():
+    change = SmallChange(limit=100)
+    assert [change.add("a", 40) for _ in range(3)] == [0, 0, 120]  # 滿了才一次交出來
+    assert change.add("a", 40) == 0
+    assert change.add("b", 250) == 250  # 各算各的；大的馬上寫
+
+
+def test_sending_pictures_is_limited_even_when_they_are_refused(app, add_member, client):
+    app.extensions["picture_attempts"].limit = 2
+    resident = add_member("resident@example.com")
+    broken = ENTRY | {"images": [{"data": "bm90IGEgcGljdHVyZQ=="}]}
+
+    assert [resident.post("/posts", json=broken).status_code for _ in range(3)] == [400, 400, 429]
+    assert resident.post("/announcements", json=broken).status_code == 403  # 沒有權限的照樣是 403
+    assert resident.post("/posts", json=ENTRY).status_code == 201  # 沒有附圖的不受影響
+    assert [client.post("/posts", json=broken).status_code for _ in range(3)] == [400] * 3  # 管理員不限
 
 
 def test_an_account_keeps_only_its_newest_sessions(app, sign_in, config):

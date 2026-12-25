@@ -18,6 +18,12 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 # 而且同時會有好幾個請求，所以不能抓得太寬。
 MAX_PIXELS = 4_000_000
 MAX_SIDE = 8_000
+# 一張 JPEG 最多分成幾層。漸進式 JPEG 把畫面分成好幾層，由模糊到清楚，一般是 10 層左右。
+# 每一層都要把整張圖走過一遍，檔案裡卻只佔十幾個位元組：300 KB 塞得下兩萬多層，解開要十幾秒
+# （400 萬畫素的圖，每 1,000 層大約多花半秒）。層數多到不合理的不收。
+MAX_SCANS = 50
+# 每一層開頭的標記。畫素資料裡的 FF 後面一定會補 00，不會剛好湊出它。
+SCAN_MARKER = b"\xff\xda"
 # 重新存檔的品質從高試到低，直到檔案不超過上限。
 QUALITIES = (85, 75, 65, 55)
 
@@ -37,6 +43,8 @@ class ImageRejected(ValueError):
 
 def clean_jpeg(content: bytes, max_bytes: int) -> bytes:
     """把一張 JPEG 解開、轉正、只留畫素重新存檔，回傳新的檔案內容。"""
+    if content.count(SCAN_MARKER) > MAX_SCANS:
+        raise ImageRejected("image_invalid", "這張圖片的格式不能用")
     try:
         with Image.open(BytesIO(content)) as opened:
             if opened.format != "JPEG":

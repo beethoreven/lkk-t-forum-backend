@@ -42,6 +42,14 @@ STATEMENTS = (
         last_seen_at timestamptz NOT NULL DEFAULT now()
     )
     """,
+    # 簽登入憑證用的金鑰，第一次啟動時自動產生（見 auth_utils/sessions.py 的 load_key）。
+    # only_row 是主鍵，又只能是 true，所以永遠只有一列。
+    """
+    CREATE TABLE IF NOT EXISTS session_key (
+        only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+        key      text NOT NULL
+    )
+    """,
     # 公告。
     """
     CREATE TABLE IF NOT EXISTS announcements (
@@ -120,9 +128,18 @@ STATEMENTS = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS document_uploads_user_idx ON document_uploads (user_id, created_at)",
+    # 每個帳號最近一天拿走了多少資料（文章、附圖、文檔），一個帳號一列（見 db/downloads.py）。
+    #   since：從什麼時候開始算，滿一天重新計算。
+    """
+    CREATE TABLE IF NOT EXISTS download_usage (
+        email text PRIMARY KEY,
+        bytes bigint NOT NULL,
+        since timestamptz NOT NULL DEFAULT now()
+    )
+    """,
     # 管理操作紀錄：版主與管理員做了什麼、被拒絕的特權操作。只記誰、做了哪一種事、對象、
     # 成功或被拒，不記內文、秘密、登入憑證、IP。保留 180 天（見 db/admin_actions.py）。
-    #   actor_id：users.id；還沒註冊的人被拒絕時沒有 id，只記 email。
+    #   actor_id：users.id。只記已審核的成員，所以新的紀錄一定有。
     #   target_id：對象的編號。文檔的對象是檔名或存放處的檔案代號，所以用 text。
     #   outcome：ok 成功、denied 被拒絕。
     """

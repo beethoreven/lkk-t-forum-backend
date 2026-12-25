@@ -44,8 +44,9 @@ minyou-t-forum/                 總覽用的 repo，把下面兩支掛在一起�
 Google 的 ID Token 效期只有一小時左右，拿來當每個請求的憑證，使用者每小時就會被登出一次。所以它只在 `POST /auth/login` 用一次，換成後端自己發的登入憑證（`auth_utils/sessions.py`）：
 
 - 一串隨機的字，本身不帶資訊；資料庫只存它的 SHA-256，資料庫外洩也拿不到能用的憑證。
+- 後面接一段簽章，隨便編的憑證不用連資料庫就認得出來，直接回 401。資料庫沒人用時會休眠，每個月能醒著的時間有額度，不能讓沒登入的人隨便一個請求就叫醒它。簽章用的金鑰第一次啟動時自動產生，存在 `session_key` 表，服務重啟之後大家的登入都還在。它只用來過濾，能不能用仍然看 `sessions` 表；已經登出的憑證查過一次就記下來，之後也不用再連資料庫。
 - 有效期是滑動的：連續 90 天沒用才失效。最後使用時間超過 60 秒才更新一次，不會每個請求都寫資料庫。
-- 帳號被停用時，他所有的憑證一起作廢，之後恢復也不會復活。後台也可以讓一個人「登出他所有的裝置」，帳號不會被停用。
+- 帳號被停用時，他所有的憑證一起作廢，之後恢復也不會復活。後台可以讓一個人「登出他所有的裝置」，每個人也可以自己登出所有裝置，例如手機掉了的時候；帳號都不會被停用。自己登出所有裝置不受下面那些上限的限制：撿到手機的人可以把額度用完，本人還是要登得出去。
 - 一個帳號最多留 10 張憑證，登入時把最舊的作廢。
 
 連不上 Google 時回 503，不回 401：那不代表憑證是假的，前端不該把人登出。
@@ -56,11 +57,13 @@ Google 的 ID Token 效期只有一小時左右，拿來當每個請求的憑證
 
 | 層 | 條件 | 不通過時 |
 |---|---|---|
-| 已登入 | 憑證查得到、沒過期 | 401 `not_signed_in` |
+| 已登入 | 憑證是這裡發的、查得到、沒過期 | 401 `not_signed_in` |
 | 已審核 | `users` 表裡有他，而且狀態是已審核 | 403 `unregistered`、`pending` 或 `disabled` |
 | 角色 | 夠不夠格做這件事 | 403 `forbidden` |
 
 三種「已登入但不能用」用不同的代碼，前端才知道該顯示註冊表單、審核中，還是帳號無法使用。規則集中在 `auth_utils/access.py`。
+
+請求的內容可能傳得很慢，所以一律先收完，再查「他能不能做」，查完馬上寫入。附圖與檔案比較大，要先知道是誰才收，收完之後、寫入之前再查一次。不然剛被停用的人，可以趁著慢慢傳的時候寫進去。
 
 ### 為什麼任何 Google 帳號都能登入
 
@@ -89,11 +92,11 @@ Google 的 ID Token 效期只有一小時左右，拿來當每個請求的憑證
 
 ### 管理操作紀錄
 
-版主與管理員做的事記在 `admin_actions` 表：公告的發、改、刪；改或刪別人的文章、刪別人的回覆；文檔的上傳與刪除；審核、停用、恢復、改角色、改名稱或戶號、讓人登出所有裝置。被拒絕的特權操作也記。只有管理員看得到。
+版主與管理員做的事記在 `admin_actions` 表：公告的發、改、刪；改或刪別人的文章、刪別人的回覆；文檔的上傳與刪除；審核、停用、恢復、改角色、改名稱或戶號、讓人登出所有裝置。已審核的成員被拒絕的特權操作也記。只有管理員看得到。
 
 - 每一筆只有時間、誰、動作代碼、對象、成功或被拒，不記內文、秘密、登入憑證、IP。
 - 成功的操作跟操作本身同一筆交易，操作沒成功就不留紀錄。文檔要連到外面的服務，所以先記下、外面沒做成再拿掉。
-- 被拒絕時原本的交易會取消，所以另開交易記。被拒絕的請求誰都送得出來，同一個人、同一種動作一分鐘只記一筆，不然一直送就能把紀錄灌滿。
+- 被拒絕時原本的交易會取消，所以另開交易記。同一個人、同一種動作一分鐘只記一筆；還沒審核的人不記，因為任何 Google 帳號都能登入，記的話誰都能把紀錄灌滿。
 - 保留 180 天，每次寫入時順便刪掉更舊的，不另外排程。
 
 ### 怎麼擋住狂打 API、狂發文章
@@ -107,13 +110,17 @@ Google 的 ID Token 效期只有一小時左右，拿來當每個請求的憑證
 | 回覆 | 10 分鐘 20 則、一天 200 則 | 數資料庫 |
 | 發公告（版主） | 10 分鐘 5 則、一天 20 則 | 數資料庫 |
 | 上傳文檔（版主） | 10 分鐘 10 個、一天 50 個、一天合計 200 MB | 數 `document_uploads` 表 |
+| 送附圖（沒發成功的也算） | 10 分鐘 15 次 | 記在記憶體 |
+| 拿走的資料（文章、附圖、文檔） | 一天 100 MB | 記在 `download_usage` 表 |
 | 登入 | 同一個來源每分鐘 30 次；同一個 Google 帳號 10 分鐘 10 次 | 記在記憶體 |
 
 - 請求頻率記在記憶體：每個請求都會經過這一關，為它每次寫資料庫反而更花資源。代價是服務只能跑一個行程，重啟時計數歸零。
 - 寫入的數量直接數資料庫，數之前先拿這個人的 advisory lock，同一個人同時送出好幾篇時才不會都數到「還沒超過」。鎖在讀完請求內容之後才拿：手機傳內容可能要好幾秒，不能拿著鎖等。
+- 附圖要在伺服器解開再重新存檔，很花 CPU。圖有問題的請求不會寫進資料庫，也就不算發文的數量，所以另外算送了幾次。
+- 主機與資料庫每個月能送出的流量都有額度。只限制請求的次數，一直重複下載大的東西還是會用完，所以另外算拿走的位元組；一天 100 MB，一個帳號就算天天用滿，一個月也用不完 5 GB。這一項要算一整天，主機閒置 15 分鐘就會休眠、記憶體歸零，所以記在資料庫；零頭先在記憶體累積，滿 64 KB 才寫。
 - 公告與上傳的上限是給版主的，免得一位版主就能用附圖塞滿資料庫的免費額度，或塞滿存放文檔那個帳號的雲端硬碟。
-- 管理員不受頻率與寫入數量的限制：唯一的管理員被擋在外面，就沒有人能處理了。
-- 「同一個來源」看的是代理伺服器接在 `X-Forwarded-For` 最後面的位址；前面的部分是請求自己帶的，可以亂填。
+- 管理員不受頻率、寫入數量與資料量的限制：唯一的管理員被擋在外面，就沒有人能處理了。
+- 「同一個來源」看的是 `CF-Connecting-IP`：Render 前面是 Cloudflare，這個標頭由它填，請求自己帶的會被蓋掉。沒有這個標頭時，才看代理伺服器接在 `X-Forwarded-For` 最後面的位址；前面的部分是請求自己帶的，可以亂填。放到不經過 Cloudflare 的主機時，要拿掉 `CF-Connecting-IP` 那一段（`auth_utils/guard.py` 的 `client_ip`）。
 
 ### 內文為什麼只存純文字
 
@@ -148,7 +155,7 @@ Google 的 ID Token 效期只有一小時左右，拿來當每個請求的憑證
 
 公告與文章最多各附五張圖，瀏覽器先縮成 480P 的 JPEG 才上傳。
 
-- 後端不假設圖片處理過：每一張都在伺服器解開、照 EXIF 轉正，再只用畫素重新存一次（`imaging.py`，用 Pillow），存進去的圖不帶拍攝位置等中繼資料。超過 400 萬畫素或任一邊超過 8000 的直接拒絕，免得一張小檔案解開時吃掉好幾 GB 的記憶體。
+- 後端不假設圖片處理過：每一張都在伺服器解開、照 EXIF 轉正，再只用畫素重新存一次（`imaging.py`，用 Pillow），存進去的圖不帶拍攝位置等中繼資料。超過 400 萬畫素或任一邊超過 8000 的直接拒絕，免得一張小檔案解開時吃掉好幾 GB 的記憶體；分成超過 50 層的也拒絕（一般的漸進式 JPEG 是 10 層左右），每一層都要把整張圖走過一遍，300 KB 塞得下兩萬多層。
 - 圖片存在資料庫（`stored_pictures`），不放 Google Drive：每位住戶發文都會用到，發文不該等外面的服務、也不該因為它出狀況而失敗。縮小後一張只有幾十 KB。
 - 看圖要說出是哪一則公告或哪一篇文章的哪一張，用猜的拿不到別的圖；跟看內文一樣要是已審核的成員。回應讓瀏覽器留一小時，加上 `Vary: Authorization`，換帳號時會重新檢查權限。
 - 內文、圖片、兩者的對應在同一筆交易裡寫入與刪除，不會留下沒人用的圖。
@@ -197,6 +204,7 @@ Google 的 ID Token 效期只有一小時左右，拿來當每個請求的憑證
 | `GET /health` | 任何人 | 服務是否活著，以及現在跑的版本。不碰資料庫 |
 | `POST /auth/login` | 任何人 | 用 Google 的 ID Token 換登入憑證 |
 | `POST /auth/logout` | 任何人 | 讓帶來的憑證失效 |
+| `DELETE /auth/sessions` | 已登入 | 讓自己在所有裝置上登出，包含現在這一台 |
 | `GET /auth/status` | 已登入 | 目前的狀態與角色 |
 | `POST /auth/register` | 已登入、還沒有帳號 | 送出顯示名稱與戶號，建立審核中的帳號 |
 | `GET /announcements`、`GET /announcements/<id>` | 已審核 | 公告列表、公告內容 |
@@ -220,8 +228,9 @@ Google 的 ID Token 效期只有一小時左右，拿來當每個請求的憑證
 ### 已知限制
 
 - 任何 Google 帳號都能登入並送出註冊；有人亂送時，在後台停用他。
-- 沒登入的請求只有 `/auth/login` 有次數限制，其他的要靠主機前面的防護。
-- 請求頻率與登入次數記在記憶體，服務重啟或休眠之後歸零，而且服務只能跑一個行程。
+- 沒登入的請求碰不到資料庫，但一樣會佔用服務的資源；次數限制只有 `/auth/login` 有，其他的要靠主機前面的防護。
+- 登入之後就碰得到資料庫，而任何 Google 帳號都能登入。資料庫用免費方案時，要在它的主控台留意用量。
+- 請求頻率、登入次數與送附圖的次數記在記憶體，服務重啟或休眠之後歸零，而且服務只能跑一個行程。
 - 沒有資料庫遷移工具：啟動時建立還不存在的表，並執行 `db/schema.py` 裡可以重複執行的 `MIGRATIONS`；改型別這類修改要另外手動執行 SQL。
 - `FIRST_ADMIN_EMAIL` 只在沒有管理員時生效。還有其他管理員、但所有管理員都進不來時，論壇裡沒有辦法救回來，要直接改資料庫。
 - 文件清單每次都向 Google Drive 查，沒有快取。
@@ -372,8 +381,9 @@ Backend (this repo) ──── PostgreSQL: members, sessions, announcements, p
 Google's ID Token lasts about an hour; used on every request, it would sign people out hourly. So it is used once, in `POST /auth/login`, and exchanged for the backend's own session token (`auth_utils/sessions.py`):
 
 - A random string carrying no information; the database stores only its SHA-256, so a database leak yields no usable token.
+- It ends with a signature, so a made-up token is recognized without connecting to the database and gets a 401 right away. The database sleeps when idle and has a monthly allowance of awake time, so requests from people who haven't signed in must not wake it. The signing key is generated on first start and kept in the `session_key` table, so everyone stays signed in across restarts. It is only a filter; whether a token is usable still depends on the `sessions` table. A signed-out token is looked up once and remembered, so it doesn't reach the database again either.
 - Expiry is sliding: it expires after 90 consecutive days of no use. The last-used time is updated at most once a minute, so not every request writes to the database.
-- Disabling an account invalidates all of its tokens, and they don't come back if it is restored. The admin page can also sign a person out of every device without disabling the account.
+- Disabling an account invalidates all of its tokens, and they don't come back if it is restored. The admin page can sign a person out of every device, and people can do the same for themselves, for example after losing a phone; neither disables the account. Signing yourself out everywhere is exempt from the limits below: whoever found the phone could use them up, and the owner must still be able to sign out.
 - An account keeps at most 10 tokens; the oldest are invalidated at sign-in.
 
 When Google can't be reached the answer is 503, not 401: that doesn't mean the token is forged, and the frontend shouldn't sign the user out.
@@ -384,11 +394,13 @@ The token only answers "who is this". Whether that person may use the forum, and
 
 | Layer | Condition | When it fails |
 |---|---|---|
-| Signed in | The token exists and hasn't expired | 401 `not_signed_in` |
+| Signed in | The token was issued here, exists and hasn't expired | 401 `not_signed_in` |
 | Approved | The person is in `users` with status approved | 403 `unregistered`, `pending` or `disabled` |
 | Role | The role is high enough for this action | 403 `forbidden` |
 
 The three "signed in but not allowed" cases use different codes so the frontend knows whether to show the registration form, the under-review notice or the account-unavailable notice. The rules live in `auth_utils/access.py`.
+
+A request body can arrive very slowly, so it is always received in full before checking whether the sender may do this, and the write follows the check immediately. Pictures and files are larger, so the sender is identified first, and checked again after the body arrives and before writing. Otherwise someone who has just been disabled could still write by sending slowly.
 
 ### Why Any Google Account Can Sign In
 
@@ -417,11 +429,11 @@ Someone who hasn't registered must sign in first to fill in the registration for
 
 ### Admin Action Log
 
-What moderators and administrators do is recorded in the `admin_actions` table: creating, editing and deleting announcements; editing or deleting other people's posts and deleting their replies; uploading and deleting documents; approving, disabling, restoring, changing roles, changing names or unit numbers, and signing people out of every device. Refused privileged operations are recorded too. Only administrators can read it.
+What moderators and administrators do is recorded in the `admin_actions` table: creating, editing and deleting announcements; editing or deleting other people's posts and deleting their replies; uploading and deleting documents; approving, disabling, restoring, changing roles, changing names or unit numbers, and signing people out of every device. Privileged operations refused to approved members are recorded too. Only administrators can read it.
 
 - Each row holds only the time, who, an action code, the target and whether it succeeded or was refused; no body text, secrets, session tokens or IP addresses.
 - A successful operation is recorded in the same transaction as the operation, so a failed operation leaves no row. Documents involve an outside service, so the row is written first and removed if the outside step fails.
-- A refusal cancels the original transaction, so it is recorded in a separate one. Anyone can send a refused request, so the same person and action are recorded at most once a minute; otherwise repeated requests could flood the log.
+- A refusal cancels the original transaction, so it is recorded in a separate one. The same person and action are recorded at most once a minute. People who haven't been approved are not recorded: any Google account can sign in, so anyone could flood the log.
 - Rows are kept for 180 days; older rows are deleted whenever a new row is written, with no separate schedule.
 
 ### How Hammering the API and Flooding Posts Are Stopped
@@ -435,13 +447,17 @@ Every limit is counted per account (`auth_utils/guard.py`), so one person misbeh
 | Replies | 20 per 10 minutes, 200 per day | Counted in the database |
 | Announcements (moderators) | 5 per 10 minutes, 20 per day | Counted in the database |
 | Document uploads (moderators) | 10 per 10 minutes, 50 per day, 200 MB per day in total | Counts the `document_uploads` table |
+| Requests with pictures (failed ones count too) | 15 per 10 minutes | In memory |
+| Data taken away (posts, pictures, documents) | 100 MB per day | In the `download_usage` table |
 | Sign-ins | 30 per minute from one source; 10 per 10 minutes per Google account | In memory |
 
 - The request rate is kept in memory: every request passes this gate, and writing to the database each time would cost more than it saves. The cost is that the service runs one process and the counts reset on restart.
 - Write counts come straight from the database, after taking that person's advisory lock, so several posts sent at once can't all count "not over yet". The lock is taken only after the request body is read: sending it from a phone can take seconds, and that wait must not hold the lock.
+- Pictures are decoded and saved again on the server, which costs CPU. A request with a bad picture writes nothing, so it doesn't count as a post; the number of tries is counted separately.
+- The host and the database both have a monthly allowance of outgoing traffic. Limiting only the number of requests would still let repeated downloads of something large use it up, so the bytes taken away are counted as well; at 100 MB a day, one account using its full share every day can't use up 5 GB in a month. This one covers a whole day, while the host sleeps after 15 idle minutes and forgets what was in memory, so it is kept in the database; small amounts add up in memory and are written every 64 KB.
 - The announcement and upload limits are for moderators, so that one moderator can't fill the database's free tier with pictures or fill the Google Drive of the account that holds the documents.
-- Administrators are exempt from the rate and write limits: if the only administrator were locked out, nobody could deal with it.
-- "One source" means the address the proxy appends at the end of `X-Forwarded-For`; the earlier entries come from the request itself and can be made up.
+- Administrators are exempt from the rate, write and data limits: if the only administrator were locked out, nobody could deal with it.
+- "One source" means `CF-Connecting-IP`: Render sits behind Cloudflare, which fills in this header and overwrites whatever the request brought. Only when it is missing is the address the proxy appends at the end of `X-Forwarded-For` used; the earlier entries come from the request itself and can be made up. On a host that isn't behind Cloudflare, remove the `CF-Connecting-IP` part (`client_ip` in `auth_utils/guard.py`).
 
 ### Why Bodies Are Stored as Plain Text
 
@@ -476,7 +492,7 @@ The account that holds the documents isn't hard-coded: the backend knows only `D
 
 Announcements and posts carry up to five pictures each, shrunk to 480p JPEGs in the browser before upload.
 
-- The backend doesn't assume a picture was processed: each one is decoded on the server, turned upright by its EXIF tag and saved again from its pixels alone (`imaging.py`, using Pillow), so stored pictures carry no location or other metadata. Pictures over 4 megapixels or 8000 pixels on either side are refused, so a tiny file can't take gigabytes of memory to decode.
+- The backend doesn't assume a picture was processed: each one is decoded on the server, turned upright by its EXIF tag and saved again from its pixels alone (`imaging.py`, using Pillow), so stored pictures carry no location or other metadata. Pictures over 4 megapixels or 8000 pixels on either side are refused, so a tiny file can't take gigabytes of memory to decode; so are those with more than 50 scans (an ordinary progressive JPEG has about 10), since each scan walks the whole picture and 300 KB can hold over twenty thousand.
 - Pictures live in the database (`stored_pictures`), not Google Drive: every resident uses them when posting, and posting shouldn't wait on an outside service or fail when it has trouble. A shrunk picture is a few dozen KB.
 - A picture is requested by naming both the announcement or post and the picture, so others can't be reached by guessing; reading one needs an approved member, like the text. Responses may be cached for an hour and carry `Vary: Authorization`, so permission is checked again when the account changes.
 - The text, the pictures and their links are written and deleted in one transaction, so no unused pictures are left behind.
@@ -525,6 +541,7 @@ Errors are always `{"error": "message for people", "code": "code"}`.
 | `GET /health` | Anyone | Whether the service is alive, and the running version. Doesn't touch the database |
 | `POST /auth/login` | Anyone | Exchanges Google's ID Token for a session token |
 | `POST /auth/logout` | Anyone | Invalidates the token sent with the request |
+| `DELETE /auth/sessions` | Signed in | Sign yourself out of every device, including this one |
 | `GET /auth/status` | Signed in | The current status and role |
 | `POST /auth/register` | Signed in, no account yet | Submits a display name and unit number, creating an account under review |
 | `GET /announcements`, `GET /announcements/<id>` | Approved | The announcement list; one announcement |
@@ -548,8 +565,9 @@ Errors are always `{"error": "message for people", "code": "code"}`.
 ### Known Limitations
 
 - Any Google account can sign in and submit a registration; disable abusers on the admin page.
-- Of the requests without a session, only `/auth/login` is limited; the rest relies on protection in front of the host.
-- The request rate and sign-in counts are kept in memory, reset on restart or sleep, and require a single process.
+- Requests without a session can't reach the database but still use the service's resources; only `/auth/login` is limited, and the rest relies on protection in front of the host.
+- Signing in is enough to reach the database, and any Google account can sign in. On the database's free plan, keep an eye on usage in its console.
+- The request rate, sign-in counts and picture tries are kept in memory, reset on restart or sleep, and require a single process.
 - There is no migration tool: start-up creates missing tables and runs the repeatable `MIGRATIONS` in `db/schema.py`; changes such as altering a column type need SQL run by hand.
 - `FIRST_ADMIN_EMAIL` only applies while there is no administrator. If other administrators exist but none can get in, the forum offers no way back; the database has to be edited directly.
 - The document list is fetched from Google Drive every time, with no cache.

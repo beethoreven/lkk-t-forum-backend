@@ -1,5 +1,7 @@
 """老爺華廈論壇的 API。
 
+請求進來之後先經過 screen_request：憑證不是這裡發的，還沒連資料庫就回 401。
+
 每個要保護的路由，第一件事都是確認「這個請求是誰發的、他能不能做這件事」：
 member(conn) 要求已審核的成員，staff(conn) 要求版主或管理員。規則在 auth_utils/access.py。
 
@@ -21,7 +23,7 @@ import validation
 from auth_utils import access, guard, sessions
 from auth_utils.google_auth import GoogleIdentity, VerificationUnavailable, make_verifier
 from config import Config, ConfigError, load_config
-from db import admin_actions, announcements, pictures, posts, uploads, users
+from db import admin_actions, announcements, downloads, pictures, posts, uploads, users
 from db.connection import connect
 from db.schema import ensure_schema
 from documents.base import DocumentFile, DocumentsUnavailable
@@ -40,6 +42,12 @@ MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
 # 上傳檔案的請求除了檔案本身，還有表單的分隔字串與檔名，所以整個請求的上限要多留一點。
 UPLOAD_OVERHEAD_BYTES = 64 * 1024
 
+# 不用憑證就能用的路由（函式的名稱）。登出也在裡面：帶來的憑證本來就不能用的話，
+# 結果一樣是「已經登出」，不算錯誤。
+PUBLIC_ROUTES = ("health", "login", "logout")
+# 可以附圖或傳檔案的路由：內容比較大，要先確認是誰才收，由路由自己處理。
+LARGE_BODY_ROUTES = ("create_announcement", "create_post", "upload_document")
+
 
 class IdConverter(BaseConverter):
     """網址裡的資料編號：不是 0 開頭、最多 19 位數的正整數。
@@ -53,6 +61,12 @@ class IdConverter(BaseConverter):
         return int(value)
 
 
+class FileIdConverter(BaseConverter):
+    """網址裡的文檔代號：10 到 100 個英數字、底線、連字號。其他寫法直接回 404，不會進到路由。"""
+
+    regex = r"[A-Za-z0-9_-]{10,100}"
+
+
 def create_app(
     config: Config | None = None,
     verify_google_token: Callable[[str], GoogleIdentity | None] | None = None,
@@ -64,6 +78,7 @@ def create_app(
 
     app = Flask(__name__)
     app.url_map.converters["id"] = IdConverter
+    app.url_map.converters["file"] = FileIdConverter
     app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
     app.json.ensure_ascii = False  # 回應裡的中文直接輸出，不轉成 \uXXXX
     CORS(app, origins=list(config.allowed_origins))
@@ -71,6 +86,7 @@ def create_app(
 
     with connect(config.database_url) as conn:
         ensure_schema(conn)
+        session_key = sessions.load_key(conn)
 
     def db() -> psycopg.Connection:
         return connect(config.database_url)
@@ -83,17 +99,70 @@ def create_app(
     logins_per_account = guard.RateLimiter(guard.LOGINS_PER_ACCOUNT, guard.LOGIN_ACCOUNT_WINDOW_SECONDS)
     app.extensions["login_attempts"] = login_attempts
     app.extensions["logins_per_account"] = logins_per_account
+    # 每個帳號送了幾次附圖。
+    picture_attempts = guard.RateLimiter(guard.PICTURE_ATTEMPTS, guard.PICTURE_ATTEMPT_WINDOW_SECONDS)
+    app.extensions["picture_attempts"] = picture_attempts
+    small_change = guard.SmallChange(guard.DOWNLOAD_SAVE_BYTES)
+    retired_tokens = guard.RetiredTokens()
+
+    def genuine_token() -> str | None:
+        """這個請求帶來的憑證。沒帶、不是這裡發的、或已經知道不能用了，回傳 None。不連資料庫。"""
+        token = access.bearer_token(request)
+        if not token or not sessions.is_genuine(token, session_key) or token in retired_tokens:
+            return None
+        return token
+
+    @app.before_request
+    def screen_request() -> None:
+        """進到路由、連上資料庫之前，每個請求都先做兩件事。
+
+        一、沒帶憑證，或憑證一看就知道不能用，直接回 401。資料庫沒人用的時候會休眠，而每個月能
+            醒著的時間有限；先連資料庫再檢查的話，沒登入的人隨便送個請求就能讓它一直醒著。
+
+        二、把請求的內容收完。對方可能傳得很慢，先收完再查「他能不能做」，查完馬上寫入，
+            剛被停用的人才不會趁著慢慢傳的時候寫進去；資料庫的連線也不用陪著等。
+            可以附圖或傳檔案的路由自己收，收完之後、寫入之前再檢查一次（見 access.reload）。
+        """
+        # OPTIONS 是瀏覽器正式送出之前的詢問，不會帶憑證。endpoint 是空的代表沒有這個網址，照常回 404。
+        if request.method == "OPTIONS" or request.endpoint is None or request.endpoint in PUBLIC_ROUTES:
+            return
+        if genuine_token() is None:
+            raise access.not_signed_in()
+        if request.endpoint not in LARGE_BODY_ROUTES:
+            request.get_data()
+
+    @app.after_request
+    def count_download(response: Response) -> Response:
+        """記下這個帳號拿走了多少資料，管理員不用記。"""
+        account = g.get("account")
+        if account is None or access.is_admin(account):
+            return response
+        # 文檔是邊讀邊送，回應上沒有大小，由下載的路由放在 g.streamed_bytes。
+        size = small_change.add(account.email, (response.content_length or 0) + g.get("streamed_bytes", 0))
+        if size:
+            with db() as conn:
+                downloads.add(conn, account.email, size)
+        return response
+
+    def identify(conn) -> access.Account:
+        """這個請求是誰發的。只認人，不管他有沒有超過限制。"""
+        try:
+            account = access.current_account(conn, request, config.session_idle_days)
+        except ApiError:
+            retired_tokens.add(access.bearer_token(request))
+            raise
+        g.account = account  # 被拒絕的特權操作要記是誰（privileged），也要算他拿走多少資料
+        return account
 
     def signed_in(conn) -> access.Account:
-        """這個請求是誰發的。每個帶登入憑證的請求都會經過這裡，所以順便在這裡算他的請求數。"""
-        account = access.current_account(conn, request, config.session_idle_days)
-        g.account = account  # 被拒絕的特權操作要記是誰（privileged）
+        """這個請求是誰發的，順便檢查他有沒有超過請求數與資料量的限制。"""
+        account = identify(conn)
         # 管理員不限：唯一的管理員如果被擋在外面，就沒有人能處理了。
-        is_admin = account.user is not None and account.user["role"] == "admin"
-        if not is_admin:
+        if not access.is_admin(account):
             retry_after = limiter.hit(account.email)
             if retry_after is not None:
                 raise guard.rate_limited(retry_after)
+            guard.check_downloads(*downloads.used(conn, account.email))
         return account
 
     def member(conn) -> dict:
@@ -102,10 +171,9 @@ def create_app(
     def check_writes(conn, author: dict, count_since, limits, noun: str, *, lock: bool) -> None:
         """這個人能不能再寫一筆（管理員不限）。
 
-        寫入的路由檢查兩次：讀請求內容之前先看一次（lock=False），已經超過的人不用把內容傳完、
-        圖片也不用解開；讀完之後、真的寫入之前，拿著這個人的寫入鎖再看一次（lock=True），
-        同時送出的好幾個請求才不會都數到「還沒超過」。讀請求內容要等瀏覽器傳完，可能很久，
-        所以不能在拿著鎖的時候讀。
+        真的寫入之前，要拿著這個人的寫入鎖檢查（lock=True），同時送出的好幾個請求才不會都數到
+        「還沒超過」。可以附圖的路由在收內容之前也先看一次（lock=False）：已經超過的人不用把圖傳完，
+        圖也不用解開。收內容可能很久，所以不能在拿著鎖的時候收。
         """
         if author["role"] == "admin":
             return
@@ -118,18 +186,18 @@ def create_app(
 
     @contextmanager
     def privileged(action: str, target_id=None):
-        """包住一個特權操作的權限檢查：被拒絕（403）時記進管理操作紀錄，再照樣回 403。
+        """包住一個特權操作的權限檢查：已審核的成員被拒絕（403）時記進管理操作紀錄，再照樣回 403。
 
+        還沒審核的人不記：任何 Google 帳號都能登入，記的話誰都能把紀錄灌滿。
         原本的交易會因為這個錯誤而取消，所以另開一條連線、一筆交易來記。
         """
         try:
             yield
         except ApiError as error:
             account = g.get("account")
-            if error.status == 403 and account is not None:
-                actor_id = account.user["id"] if account.user else None
+            if error.status == 403 and account is not None and access.is_approved(account):
                 with db() as conn:
-                    admin_actions.record_denied(conn, actor_id, account.email, action, target_id)
+                    admin_actions.record_denied(conn, account.user, action, target_id)
             raise
 
     def member_change_actions(target: dict, new: dict) -> list[str]:
@@ -261,13 +329,18 @@ def create_app(
             raise edit_conflict(noun)
         return title, body, version
 
-    def new_entry_input() -> tuple[str, str, list[bytes]]:
+    def new_entry_input(author: dict) -> tuple[str, str, list[bytes]]:
         """新增公告或文章時送來的內容：標題、內文，以及附圖（可以沒有）。"""
         # 要在讀請求的內容之前放寬，放寬的只有這一個請求。
         request.max_content_length = MAX_ENTRY_BYTES
         data = validation.json_object(request)
         title = validation.text_field(data, "title", "標題", validation.TITLE_MAX)
         body = validation.text_field(data, "body", "內文", validation.BODY_MAX)
+        # 解圖之前先算次數：很花 CPU 的是解圖，圖有問題、沒有發成功的也要算。
+        if data.get("images") and author["role"] != "admin":
+            retry_after = picture_attempts.hit(author["email"])
+            if retry_after is not None:
+                raise guard.rate_limited(retry_after)
         return title, body, validation.images_field(data)
 
     def announcement_not_found() -> ApiError:
@@ -341,18 +414,30 @@ def create_app(
             if identity.email == config.first_admin_email:
                 users.ensure_first_admin(conn, identity.email, identity.name)
             sessions.delete_idle(conn, config.session_idle_days)
-            token = sessions.create(conn, identity.email)
+            token = sessions.create(conn, identity.email, session_key)
             sessions.trim(conn, identity.email, guard.MAX_SESSIONS_PER_ACCOUNT)
             account = account_json(identity.email, users.get_by_email(conn, identity.email))
         return {"session_token": token, "google_name": identity.name} | account
 
     @app.post("/auth/logout")
     def logout():
-        token = access.bearer_token(request)
+        token = genuine_token()
         if token:
             with db() as conn:
                 sessions.delete(conn, token)
         return "", 204
+
+    @app.delete("/auth/sessions")
+    def logout_everywhere():
+        """讓自己在每一台裝置上登出，包含送出這個請求的這一台。回應說作廢了幾張憑證。
+
+        例如手機掉了：在別的裝置上登入，按這個，掉了的那一支就不能用了。
+        不受請求數與資料量的限制：撿到手機的人可以把額度用完，不能因此讓本人登不出去。
+        """
+        with db() as conn:
+            account = identify(conn)
+            revoked = sessions.delete_for_email(conn, account.email)
+        return {"revoked": revoked}
 
     @app.get("/auth/status")
     def auth_status():
@@ -407,8 +492,9 @@ def create_app(
         with privileged("announcement.create"), db() as conn:
             author = staff(conn)
             check_writes(conn, author, *limits, lock=False)
-        title, body, images = new_entry_input()
+        title, body, images = new_entry_input(author)
         with db() as conn:
+            author = access.require_staff(access.reload(conn, author))
             check_writes(conn, author, *limits, lock=True)
             # 公告、圖片、兩者的對應、操作紀錄在同一筆交易裡寫入：要嘛全部成功，要嘛什麼都沒有留下。
             new_id = announcements.create(conn, title, body, author["id"])
@@ -484,8 +570,9 @@ def create_app(
         with db() as conn:
             author = member(conn)
             check_writes(conn, author, *limits, lock=False)
-        title, body, images = new_entry_input()
+        title, body, images = new_entry_input(author)
         with db() as conn:
+            author = access.require_member(access.reload(conn, author))
             check_writes(conn, author, *limits, lock=True)
             # 文章、圖片、兩者的對應在同一筆交易裡寫入：要嘛全部成功，要嘛什麼都沒有留下。
             new_id = posts.create(conn, title, body, author["id"])
@@ -540,10 +627,8 @@ def create_app(
         limits = (posts.count_replies_since, guard.REPLY_LIMITS, "則回覆")
         with db() as conn:
             author = member(conn)
-            check_writes(conn, author, *limits, lock=False)
-        data = validation.json_object(request)
-        body = validation.text_field(data, "body", "回覆", validation.REPLY_MAX)
-        with db() as conn:
+            data = validation.json_object(request)
+            body = validation.text_field(data, "body", "回覆", validation.REPLY_MAX)
             check_writes(conn, author, *limits, lock=True)
             reply_id = posts.create_reply(conn, post_id, body, author["id"])
             if reply_id is None:
@@ -577,7 +662,7 @@ def create_app(
             raise documents_unavailable() from None
         return {"items": [document_json(file) for file in files]}
 
-    @app.get("/documents/<file_id>/download")
+    @app.get("/documents/<file:file_id>/download")
     def download_document(file_id: str):
         with db() as conn:
             member(conn)
@@ -588,6 +673,7 @@ def create_app(
         if opened is None:
             raise document_not_found()
         file, chunks = opened
+        g.streamed_bytes = file.size
         # 檔名可能有中文。用 filename*=UTF-8'' 的寫法，而且整個檔名都編碼過，
         # 檔名裡就算有換行或引號，也不會跑出這個標頭。
         disposition = f"attachment; filename*=UTF-8''{quote(file.name, safe='')}"
@@ -629,6 +715,7 @@ def create_app(
         # 先記下這次上傳（佔一個名額）與操作紀錄，再去存檔。同一個人同時傳好幾個時，後面的人
         # 數得到前面已經佔掉的名額。管理員不受限制，但一樣記下來。
         with db() as conn:
+            uploader = access.require_staff(access.reload(conn, uploader))
             check_writes(conn, uploader, uploads.count_since, guard.UPLOAD_LIMITS, "個檔案", lock=True)
             if uploader["role"] != "admin":
                 guard.check_total_bytes(
@@ -655,7 +742,7 @@ def create_app(
                     admin_actions.forget(conn, action_id)
         return {"name": name}, 201
 
-    @app.delete("/admin/documents/<file_id>")
+    @app.delete("/admin/documents/<file:file_id>")
     def delete_document(file_id: str):
         with privileged("document.delete", file_id), db() as conn:
             actor = staff(conn)

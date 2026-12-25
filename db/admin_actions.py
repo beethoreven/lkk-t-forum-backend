@@ -11,8 +11,8 @@
 
 PAGE_SIZE = 50
 RETENTION_DAYS = 180
-# 同一個人、同一種動作被拒絕，這段時間內只記一筆。被拒絕的請求誰都送得出來（包含還沒審核的人），
-# 不限制的話，一直送就能把紀錄灌滿。
+# 同一個人、同一種動作被拒絕，這段時間內只記一筆。一般成員也送得出會被拒絕的請求，不限制的話，
+# 一直送就能把紀錄灌滿。
 DENIED_REPEAT_SECONDS = 60
 
 
@@ -21,7 +21,7 @@ def record(conn, actor: dict, action: str, target_id=None) -> int:
     return _insert(conn, actor["id"], actor["email"], action, target_id, "ok")
 
 
-def record_denied(conn, actor_id: int | None, actor_email: str, action: str, target_id=None) -> None:
+def record_denied(conn, actor: dict, action: str, target_id=None) -> None:
     """記下一筆被拒絕的操作。同一個人、同一種動作在 DENIED_REPEAT_SECONDS 內已經記過就不再記。"""
     repeated = conn.execute(
         """
@@ -30,10 +30,10 @@ def record_denied(conn, actor_id: int | None, actor_email: str, action: str, tar
           AND created_at > now() - make_interval(secs => %s)
         LIMIT 1
         """,
-        (actor_email, action, DENIED_REPEAT_SECONDS),
+        (actor["email"], action, DENIED_REPEAT_SECONDS),
     ).fetchone()
     if repeated is None:
-        _insert(conn, actor_id, actor_email, action, target_id, "denied")
+        _insert(conn, actor["id"], actor["email"], action, target_id, "denied")
 
 
 def forget(conn, record_id: int) -> None:

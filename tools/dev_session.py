@@ -35,7 +35,7 @@ def main() -> None:
         # 跟真的登入一樣：設定檔指定的第一位管理員不用審核，直接是管理員。
         if email == config.first_admin_email:
             users.ensure_first_admin(conn, email, "")
-        token = sessions.create(conn, email)
+        token = sessions.create(conn, email, sessions.load_key(conn))
 
     stored = json.dumps({"token": token, "email": email, "name": ""})
     print(f"localStorage.setItem({json.dumps(STORAGE_KEY)}, {json.dumps(stored)}); location.reload();")

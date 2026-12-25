@@ -44,13 +44,26 @@ def bearer_token(request: Request) -> str | None:
     return header.removeprefix("Bearer ").strip() or None
 
 
+def not_signed_in() -> ApiError:
+    return ApiError(401, "not_signed_in", "請先登入")
+
+
 def current_account(conn, request: Request, idle_days: int) -> Account:
     """第一層：已登入。回傳這個請求的帳號，沒登入就是 401。"""
     token = bearer_token(request)
     email = sessions.resolve(conn, token, idle_days) if token else None
     if email is None:
-        raise ApiError(401, "not_signed_in", "請先登入")
+        raise not_signed_in()
     return Account(email=email, user=users.get_by_email(conn, email))
+
+
+def reload(conn, user: dict) -> Account:
+    """重新讀一次這個人現在的資料。
+
+    附圖與檔案可能要傳很久，傳完的時候他可能已經被停用或降級了。所以寫入之前要拿最新的資料
+    再檢查一次，不能用開始傳的時候查到的。
+    """
+    return Account(email=user["email"], user=users.get(conn, user["id"]))
 
 
 def require_member(account: Account) -> dict:
@@ -66,6 +79,14 @@ def require_member(account: Account) -> dict:
     if user["status"] != "approved":
         raise ApiError(403, "disabled", "帳號已經停用")
     return user
+
+
+def is_admin(account: Account) -> bool:
+    return account.user is not None and account.user["role"] == "admin"
+
+
+def is_approved(account: Account) -> bool:
+    return account.user is not None and account.user["status"] == "approved"
 
 
 def require_staff(account: Account) -> dict:

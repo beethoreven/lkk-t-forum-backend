@@ -1,12 +1,18 @@
 """登入、註冊審核、角色權限、後台。"""
 
+import io
+import json
+import re
 import threading
 import time
 
 import psycopg
 import pytest
+from werkzeug.datastructures import FileStorage
+from werkzeug.test import encode_multipart
 
-from conftest import ADMIN_EMAIL, member_fields
+from auth_utils import guard
+from conftest import ADMIN_EMAIL, WEB_ORIGIN, member_fields
 from db.schema import ensure_schema
 
 PROFILE = {"display_name": "王小明", "unit_no": "A-5"}
@@ -52,6 +58,40 @@ def test_every_protected_route_needs_a_session(anonymous, method, path):
         assert code_of(response) == "not_signed_in"
 
 
+def no_database(database_url):
+    raise AssertionError("這個請求不該連資料庫")
+
+
+def test_without_a_genuine_token_the_database_is_never_reached(app, client, anonymous, monkeypatch):
+    """沒帶憑證，或憑證不是這裡發的：每一個路由都在連資料庫之前就擋下來，新增的路由也會檢查到。"""
+    monkeypatch.setattr("app.connect", no_database)
+    last = client.session_token[-1]
+    tampered = client.session_token[:-1] + ("0" if last != "0" else "1")  # 簽章只差一個字
+    public = {"/health": 200, "/auth/login": 400, "/auth/logout": 204}
+
+    for rule in app.url_map.iter_rules():
+        path = re.sub(r"<[^>]+>", "1234567890", rule.rule)
+        for method in rule.methods - {"HEAD", "OPTIONS"}:
+            for headers in ({}, {"Authorization": "Bearer made-up"}, {"Authorization": f"Bearer {tampered}"}):
+                response = anonymous.open(path, method=method, headers=headers)
+                assert response.status_code == public.get(rule.rule, 401), (method, path, headers)
+
+    # 瀏覽器正式送出之前的詢問不會帶憑證，要照常放行，不然網頁上每一個請求都會失敗
+    preflight = anonymous.options(
+        "/posts",
+        headers={
+            "Origin": WEB_ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization, content-type",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers["Access-Control-Allow-Origin"] == WEB_ORIGIN
+    # 401 也要帶跨來源的標頭，網頁才讀得到，才會請使用者重新登入
+    refused = anonymous.get("/posts", headers={"Origin": WEB_ORIGIN})
+    assert refused.headers["Access-Control-Allow-Origin"] == WEB_ORIGIN
+
+
 def test_login_rejects_a_token_google_did_not_issue(anonymous):
     response = anonymous.post("/auth/login", json={"id_token": "forged"})
     assert response.status_code == 401
@@ -84,6 +124,35 @@ def test_logout_ends_the_session(client):
     assert client.post("/auth/logout").status_code == 204
     assert client.get("/auth/status").status_code == 401
     assert client.post("/auth/logout").status_code == 204  # 已經失效的憑證再登出一次也算成功
+
+
+def test_a_dead_token_reaches_the_database_only_once(client, monkeypatch):
+    """登出之後簽章還是對的。查過一次就記得它不能用了，之後不用再連資料庫。"""
+    client.post("/auth/logout")
+    assert client.get("/auth/status").status_code == 401
+    monkeypatch.setattr("app.connect", no_database)
+    assert client.get("/auth/status").status_code == 401
+    assert client.post("/auth/logout").status_code == 204
+
+
+def test_signing_yourself_out_everywhere(app, add_member, sign_in, monkeypatch):
+    phone = add_member("resident@example.com")
+    laptop = sign_in("resident@example.com")
+    other = add_member("other@example.com")
+
+    # 撿到手機的人可以把這個帳號的額度用完，本人還是要登得出去
+    app.extensions["rate_limiter"].limit = 1
+    monkeypatch.setattr(guard, "DOWNLOAD_BYTES_PER_DAY", 0)
+    assert phone.get("/posts").status_code == 429
+
+    response = laptop.delete("/auth/sessions")
+    assert response.status_code == 200
+    assert response.get_json() == {"revoked": 2}
+    monkeypatch.undo()
+    app.extensions["rate_limiter"]._hits.clear()
+    assert phone.get("/posts").status_code == 401
+    assert laptop.get("/posts").status_code == 401
+    assert other.get("/posts").status_code == 200  # 只有自己的
 
 
 def test_session_expires_after_being_idle(client, config):
@@ -375,6 +444,62 @@ def test_checking_and_writing_a_member_happen_on_a_locked_row(add_member, config
     assert member_fields(config.database_url, resident.user_id)["role"] == "admin"
 
 
+class SlowBody(io.BytesIO):
+    """傳得很慢的請求內容：開始讀它的時候，先發生 meanwhile 這件事，內容才到齊。"""
+
+    def __init__(self, content: bytes, meanwhile):
+        super().__init__(content)
+        self.meanwhile = meanwhile
+
+    def _happen(self):
+        meanwhile, self.meanwhile = self.meanwhile, None
+        if meanwhile:
+            meanwhile()
+
+    def read(self, *args):
+        self._happen()
+        return super().read(*args)
+
+    def readinto(self, buffer):
+        self._happen()
+        return super().readinto(buffer)
+
+
+def test_nothing_is_written_when_disabled_while_still_sending(add_member, edit_member, client, documents_dir):
+    announcement = client.post("/announcements", json=ENTRY).get_json()
+    post = client.post("/posts", json=ENTRY).get_json()
+    changed = json.dumps({"title": "改過的標題", "body": "改過的內文", "version": 1}).encode()
+    file = FileStorage(io.BytesIO(b"%PDF-1.7"), filename="公約.pdf")
+    boundary, form = encode_multipart({"file": file})
+
+    for method, path, role, content, content_type, status in (
+        # 可以附圖或傳檔案的路由自己收內容，收完再檢查一次他現在的狀態
+        ("post", "/posts", "member", changed, "application/json", 403),
+        ("post", "/announcements", "moderator", changed, "application/json", 403),
+        ("post", "/admin/documents", "moderator", form, f"multipart/form-data; boundary={boundary}", 403),
+        # 其他的在檢查之前就收完了，檢查的時候憑證已經作廢
+        ("post", f"/posts/{post['id']}/replies", "member", changed, "application/json", 401),
+        ("put", f"/posts/{post['id']}", "moderator", changed, "application/json", 401),
+        ("put", f"/announcements/{announcement['id']}", "moderator", changed, "application/json", 401),
+    ):
+        sender = add_member(f"{method}{path.replace('/', '-')}@example.com", role=role)
+        disable = lambda: edit_member(client, sender.user_id, role="member", status="disabled")
+        response = sender.open(
+            path,
+            method=method.upper(),
+            input_stream=SlowBody(content, disable),
+            content_length=len(content),
+            content_type=content_type,
+        )
+        assert response.status_code == status, (method, path, response.get_json())
+
+    assert client.get(f"/posts/{post['id']}").get_json() == post
+    assert client.get(f"/announcements/{announcement['id']}").get_json() == announcement
+    assert len(client.get("/posts").get_json()["items"]) == 1
+    assert len(client.get("/announcements").get_json()["items"]) == 1
+    assert list(documents_dir.iterdir()) == []
+
+
 def test_staff_can_sign_a_member_out_everywhere(add_member, sign_in, client):
     resident = add_member("resident@example.com")
     phone = sign_in("resident@example.com")
@@ -432,6 +557,14 @@ def test_login_attempts_are_limited_per_source(app, anonymous):
     assert anonymous.post("/auth/login", json={"id_token": "forged"}, headers=spoofed).status_code == 429
     other_source = {"X-Forwarded-For": "203.0.113.8"}
     assert anonymous.post("/auth/login", json={"id_token": "forged"}, headers=other_source).status_code == 401
+
+    # 有 Cloudflare 看到的來源就用它：中間隔著好幾層代理時，X-Forwarded-For 最後面是大家共用的位址
+    shared_proxy = {"X-Forwarded-For": "203.0.113.7"}
+    for source in ("198.51.100.1", "198.51.100.2"):
+        response = anonymous.post(
+            "/auth/login", json={"id_token": "forged"}, headers=shared_proxy | {"CF-Connecting-IP": source}
+        )
+        assert response.status_code == 401
 
 
 def test_logins_are_limited_per_google_account(app, anonymous):

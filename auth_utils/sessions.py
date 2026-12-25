@@ -3,7 +3,9 @@
 登入時 Google 只負責證明「這個人是誰」。證明完之後發一張論壇自己的憑證給瀏覽器，
 之後每個請求都帶這張憑證，不再經過 Google。
 
-- 憑證是一串隨機的字，本身不帶任何資訊；它代表誰，要查 sessions 表才知道。
+- 憑證是一串隨機的字，後面接一段簽章，本身不帶任何資訊；它代表誰，要查 sessions 表才知道。
+- 簽章是用只有後端知道的金鑰算出來的。隨便編的憑證算不出對的簽章，所以不用連資料庫就能擋掉
+  （is_genuine）。簽章對了只代表「是這裡發的」，還能不能用一樣要查 sessions 表。
 - 資料庫只存憑證的 SHA-256，不存原文：資料庫外洩時，別人拿不到能用的憑證。
 - 有效期是「滑動」的：有在用就一直有效，連續好幾天完全沒用才失效。
 - 這張憑證只回答「這是誰」。這個人現在能不能用論壇（審核過了沒、被停用了沒）是另一件事，
@@ -11,6 +13,7 @@
 """
 
 import hashlib
+import hmac
 import secrets
 
 # 最後使用時間不用每個請求都寫一次，超過這麼久才更新。
@@ -21,9 +24,37 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def create(conn, email: str) -> str:
+def load_key(conn) -> bytes:
+    """簽憑證用的金鑰，服務啟動時讀一次。
+
+    第一次啟動時自動產生，存在 session_key 表，之後都讀到同一把，所以服務重啟或換版之後，
+    大家的登入都還在。它只用來認出「這張憑證是這裡發的」，能不能用由 sessions 表決定，
+    光有它也登入不了，所以放在同一個資料庫就好，不用多一個要另外保管的設定。
+    """
+    conn.execute(
+        "INSERT INTO session_key (key) VALUES (%s) ON CONFLICT DO NOTHING",
+        (secrets.token_hex(32),),
+    )
+    return conn.execute("SELECT key FROM session_key").fetchone()["key"].encode("utf-8")
+
+
+def _signature(random_part: str, key: bytes) -> str:
+    return hmac.new(key, random_part.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def is_genuine(token: str, key: bytes) -> bool:
+    """這張憑證是不是這裡發的。只算一次簽章，不連資料庫。
+
+    回傳 True 不代表它還有效：可能已經登出、太久沒用，或被作廢了，要再用 resolve 查。
+    """
+    random_part, _, signature = token.partition(".")
+    return hmac.compare_digest(signature.encode("utf-8"), _signature(random_part, key).encode("utf-8"))
+
+
+def create(conn, email: str, key: bytes) -> str:
     """發一張新的憑證，回傳原文。原文只有這一次拿得到。"""
-    token = secrets.token_urlsafe(32)
+    random_part = secrets.token_urlsafe(32)
+    token = f"{random_part}.{_signature(random_part, key)}"
     conn.execute(
         "INSERT INTO sessions (token_hash, email) VALUES (%s, %s)",
         (_hash(token), email),

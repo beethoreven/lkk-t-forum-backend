@@ -88,20 +88,25 @@ def test_denied_privileged_actions_are_logged(add_member, edit_member, sign_in, 
     resident = add_member("resident@example.com")
     post = client.post("/posts", json=ENTRY).get_json()
     stranger = sign_in("stranger@example.com")  # 登入了、還沒註冊
+    file_id = "a" * 100  # 文檔的代號最長就是 100 個字
     before = len(logged(client))
 
     assert resident.post("/announcements", json=ENTRY).status_code == 403
     assert resident.delete(f"/posts/{post['id']}").status_code == 403
     assert edit_member(moderator, client.user_id, status="disabled").status_code == 403
     assert moderator.delete(f"/admin/users/{client.user_id}/sessions").status_code == 403
+    assert resident.delete(f"/admin/documents/{file_id}").status_code == 403
+    # 還沒審核的人不記：任何 Google 帳號都能登入，記的話誰都能把紀錄灌滿
     assert stranger.post("/announcements", json=ENTRY).status_code == 403
+    # 不像代號的文字進不到路由，也就寫不進紀錄
+    assert resident.delete(f"/admin/documents/{file_id}a").status_code == 404
 
     assert logged(client)[before:] == [
         ("resident@example.com", "announcement.create", None, "denied"),
         ("resident@example.com", "post.delete", str(post["id"]), "denied"),
         ("moderator@example.com", "user.update", str(client.user_id), "denied"),
         ("moderator@example.com", "user.sign_out", str(client.user_id), "denied"),
-        ("stranger@example.com", "announcement.create", None, "denied"),
+        ("resident@example.com", "document.delete", file_id, "denied"),
     ]
     # 被拒絕的操作沒有留下任何東西
     assert client.get("/auth/status").get_json()["state"] == "approved"

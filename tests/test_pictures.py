@@ -177,6 +177,7 @@ def test_pictures_are_cached_briefly_and_only_for_the_same_session(client):
         ([encoded(b"\xff\xd8\xff\xe0" + b"not really a picture")], "image_invalid"),
         ([encoded(make_jpeg(size=(9000, 10)))], "image_too_large"),  # 檔案很小、尺寸卻很大
         ([encoded(make_jpeg(size=(2100, 2000)))], "image_too_large"),  # 420 萬畫素，超過上限
+        ([encoded(make_jpeg(comment=b"\xff\xda" * 60))], "image_invalid"),  # 分成 60 多層，解開很花時間
         ([{"data": "不是 base64"}], "images_invalid"),
         ([{"name": "沒有內容"}], "images_invalid"),
         ("不是清單", "images_invalid"),
