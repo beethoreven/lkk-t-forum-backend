@@ -40,6 +40,8 @@ class Config:
     apps_script_url: str | None = None
     apps_script_secret: str | None = field(default=None, repr=False)
     session_idle_days: int = DEFAULT_SESSION_IDLE_DAYS
+    # 論壇的完整名稱，只給已審核的成員看。沒設定就是 None，畫面一律用公開的名稱。
+    members_only_name: str | None = None
     port: int = DEFAULT_PORT
     # 現在跑的是哪一版程式：git commit 的前七碼。在自己的電腦上是 "local"。
     version: str = "local"
@@ -57,6 +59,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         google_client_id=_required(env, "GOOGLE_CLIENT_ID"),
         first_admin_email=_email(_required(env, "FIRST_ADMIN_EMAIL")),
         session_idle_days=_number(env, "SESSION_IDLE_DAYS", DEFAULT_SESSION_IDLE_DAYS, 3650),
+        members_only_name=_value(env, "MEMBERS_ONLY_NAME") or None,
         port=_number(env, "PORT", DEFAULT_PORT, 65535),
         version=_version(env),
         **_documents_source(env),

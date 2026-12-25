@@ -5,14 +5,16 @@ import json
 import re
 import threading
 import time
+from dataclasses import replace
 
 import psycopg
 import pytest
 from werkzeug.datastructures import FileStorage
 from werkzeug.test import encode_multipart
 
+from app import create_app
 from auth_utils import guard
-from conftest import ADMIN_EMAIL, WEB_ORIGIN, member_fields
+from conftest import ADMIN_EMAIL, WEB_ORIGIN, SignedInClient, fake_google, member_fields
 from db.schema import ensure_schema
 
 PROFILE = {"display_name": "王小明", "unit_no": "A-5"}
@@ -208,6 +210,33 @@ def test_register_then_wait_for_review(sign_in, client):
 
     assert resident.get("/posts").status_code == 200
     assert resident.get("/auth/status").get_json()["state"] == "approved"
+
+
+def test_only_approved_members_are_told_the_full_name(app, config, add_member, edit_member, client):
+    """完整名稱要審核通過才拿得到：登入、註冊、確認狀態，每一個會回帳號狀態的地方都一樣。"""
+    named = create_app(replace(config, members_only_name="測試社區的論壇"), verify_google_token=fake_google)
+    named.test_client_class = SignedInClient
+
+    def sign_in(email):
+        someone = named.test_client()
+        response = someone.post("/auth/login", json={"id_token": f"google:{email}:名字"})
+        someone.session_token = response.get_json()["session_token"]
+        return someone, response
+
+    newcomer, login = sign_in("resident@example.com")
+    registered = newcomer.post("/auth/register", json=PROFILE)
+    for response in (login, registered, newcomer.get("/auth/status"), newcomer.get("/posts"), named.test_client().get("/health")):
+        assert "測試社區的論壇" not in response.get_data(as_text=True)
+
+    user_id = registered.get_json()["user"]["id"]
+    assert edit_member(client, user_id, status="approved").status_code == 200
+    assert newcomer.get("/auth/status").get_json()["forum_name"] == "測試社區的論壇"
+    assert sign_in("resident@example.com")[1].get_json()["forum_name"] == "測試社區的論壇"
+
+    assert edit_member(client, user_id, status="disabled").status_code == 200
+    assert "測試社區的論壇" not in sign_in("resident@example.com")[1].get_data(as_text=True)
+
+    assert client.get("/auth/status").get_json()["forum_name"] is None  # 沒有設定的時候
 
 
 def test_cannot_register_twice_or_choose_a_role(sign_in):

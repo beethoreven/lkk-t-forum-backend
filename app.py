@@ -1,4 +1,4 @@
-"""老爺華廈論壇的 API。
+"""社區論壇的 API。
 
 請求進來之後先經過 screen_request：憑證不是這裡發的，還沒連資料庫就回 401。
 
@@ -220,12 +220,17 @@ def create_app(
 
     def account_json(email: str, user: dict | None) -> dict:
         """登入的人現在的狀態。state：unregistered 還沒註冊、pending 審核中、
-        approved 已審核、disabled 已停用。"""
+        approved 已審核、disabled 已停用。
+
+        forum_name 是論壇的完整名稱，已審核的成員才拿得到，其他人是 None。它是設定值，
+        不寫在程式裡：網頁的檔案與這份程式誰都看得到，寫進去就等於公開了。
+        """
         state = user["status"] if user else "unregistered"
         return {
             "email": email,
             "state": state,
             "authorized": state == "approved",
+            "forum_name": config.members_only_name if state == "approved" else None,
             "user": user and {
                 "id": user["id"],
                 "display_name": user["display_name"],

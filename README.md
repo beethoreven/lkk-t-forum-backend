@@ -1,6 +1,6 @@
 # 中文
 
-## 老爺華廈論壇 — 後端 API
+## 社區論壇 — 後端 API
 
 小社區住戶論壇的後端 API：登入、註冊審核、公告、文章與回覆、文件的上傳與下載、成員管理。這份文件分成兩個獨立的部分，請依需求閱讀：
 
@@ -205,7 +205,7 @@ Google 的 ID Token 效期只有一小時左右，拿來當每個請求的憑證
 | `POST /auth/login` | 任何人 | 用 Google 的 ID Token 換登入憑證 |
 | `POST /auth/logout` | 任何人 | 讓帶來的憑證失效 |
 | `DELETE /auth/sessions` | 已登入 | 讓自己在所有裝置上登出，包含現在這一台 |
-| `GET /auth/status` | 已登入 | 目前的狀態與角色 |
+| `GET /auth/status` | 已登入 | 目前的狀態與角色；已審核的成員另外拿得到論壇的完整名稱 |
 | `POST /auth/register` | 已登入、還沒有帳號 | 送出顯示名稱與戶號，建立審核中的帳號 |
 | `GET /announcements`、`GET /announcements/<id>` | 已審核 | 公告列表、公告內容 |
 | `POST /announcements` | 版主、管理員 | 新增公告，最多附五張圖 |
@@ -331,13 +331,14 @@ cp .env.example .env
 | `APPS_SCRIPT_URL`、`APPS_SCRIPT_SECRET` | 選填，兩個要一起填 | Apps Script 的網址與密語。有填，後台才能上傳、刪除文檔 |
 | `DOCUMENTS_DIR` | 本機必填 | 本機的文件資料夾，跟上面四個擇一 |
 | `SESSION_IDLE_DAYS` | 選填，預設 90 | 登入憑證連續幾天沒用就失效 |
+| `MEMBERS_ONLY_NAME` | 選填 | 論壇的完整名稱，審核通過的成員才看得到。不填就一律顯示公開的名稱「社區論壇」。這個值不要寫進程式或文件：repo 是公開的 |
 | `PORT` | 選填，預設 5180 | 本機啟動用的 port |
 
 ---
 
 # English
 
-## 老爺華廈論壇 — Backend API
+## 社區論壇 — Backend API (Community Forum)
 
 The backend API of a small residents' forum: sign-in, registration review, announcements, posts and replies, document uploads and downloads, and member management. This document has two independent parts; read whichever you need:
 
@@ -542,7 +543,7 @@ Errors are always `{"error": "message for people", "code": "code"}`.
 | `POST /auth/login` | Anyone | Exchanges Google's ID Token for a session token |
 | `POST /auth/logout` | Anyone | Invalidates the token sent with the request |
 | `DELETE /auth/sessions` | Signed in | Sign yourself out of every device, including this one |
-| `GET /auth/status` | Signed in | The current status and role |
+| `GET /auth/status` | Signed in | The current status and role; approved members also get the forum's full name |
 | `POST /auth/register` | Signed in, no account yet | Submits a display name and unit number, creating an account under review |
 | `GET /announcements`, `GET /announcements/<id>` | Approved | The announcement list; one announcement |
 | `POST /announcements` | Moderator, administrator | Create an announcement, with up to five pictures |
@@ -668,4 +669,5 @@ The database runs on Neon and the backend on Render. **Pick the same region for 
 | `APPS_SCRIPT_URL`, `APPS_SCRIPT_SECRET` | Optional, set both together | The Apps Script's URL and secret. With them, the admin page can upload and delete documents |
 | `DOCUMENTS_DIR` | Required locally | A local documents folder; mutually exclusive with the four above |
 | `SESSION_IDLE_DAYS` | Optional, default 90 | Days of no use after which a session token expires |
+| `MEMBERS_ONLY_NAME` | Optional | The forum's full name, shown only to approved members. Left empty, everyone sees the public name, 社區論壇. Keep the value out of the code and docs: the repo is public |
 | `PORT` | Optional, default 5180 | The port used when running locally |

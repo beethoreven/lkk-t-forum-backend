@@ -21,7 +21,8 @@ DRIVE_ENV = {key: value for key, value in ENV.items() if key != "DOCUMENTS_DIR"}
 
 
 def test_reads_every_setting():
-    config = load_config(ENV | {"PORT": "6000", "SESSION_IDLE_DAYS": "30"})
+    config = load_config(ENV | {"PORT": "6000", "SESSION_IDLE_DAYS": "30", "MEMBERS_ONLY_NAME": " 測試社區 "})
+    assert config.members_only_name == "測試社區"
     assert config.database_url == "postgresql://localhost/example"
     assert config.allowed_origins == ("http://localhost:8180",)
     assert config.google_client_id == "example.apps.googleusercontent.com"
@@ -33,7 +34,8 @@ def test_reads_every_setting():
 
 
 def test_optional_settings_have_defaults():
-    config = load_config(ENV | {"PORT": " ", "SESSION_IDLE_DAYS": ""})
+    config = load_config(ENV | {"PORT": " ", "SESSION_IDLE_DAYS": "", "MEMBERS_ONLY_NAME": " "})
+    assert config.members_only_name is None
     assert config.port == DEFAULT_PORT
     assert config.session_idle_days == 90
 
