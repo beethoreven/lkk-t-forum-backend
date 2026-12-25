@@ -2,7 +2,7 @@
 # 本機開發與測試用的 PostgreSQL 18，資料放在 .localdb/，port 5442。
 # 不是系統服務：電腦重開機，或執行 tools/local_db.sh stop 之後就停了。
 #
-#   tools/local_db.sh start    # 第一次執行會建立資料庫，以及 minyou_t_forum_dev、minyou_t_forum_test
+#   tools/local_db.sh start    # 第一次執行會建立資料庫，以及 lkk_t_forum_dev、lkk_t_forum_test
 #   tools/local_db.sh stop
 #
 # 需要 PostgreSQL 18：brew install postgresql@18
@@ -24,12 +24,12 @@ case "${1:-start}" in
       "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "$DATA/server.log" -w start
     fi
     # 資料庫的名稱用底線：PostgreSQL 不加引號的名稱不能有連字號。
-    for db in minyou_t_forum_dev minyou_t_forum_test; do
+    for db in lkk_t_forum_dev lkk_t_forum_test; do
       "$PGBIN/psql" -h localhost -p "$PORT" -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$db'" | grep -q 1 \
         || "$PGBIN/createdb" -h localhost -p "$PORT" -U postgres "$db"
     done
-    echo "DATABASE_URL=postgresql://postgres@localhost:$PORT/minyou_t_forum_dev"
-    echo "TEST_DATABASE_URL=postgresql://postgres@localhost:$PORT/minyou_t_forum_test"
+    echo "DATABASE_URL=postgresql://postgres@localhost:$PORT/lkk_t_forum_dev"
+    echo "TEST_DATABASE_URL=postgresql://postgres@localhost:$PORT/lkk_t_forum_test"
     ;;
   stop)
     "$PGBIN/pg_ctl" -D "$DATA" stop

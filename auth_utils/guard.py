@@ -79,7 +79,7 @@ PICTURE_ATTEMPTS = 15
 PICTURE_ATTEMPT_WINDOW_SECONDS = 600
 
 # 同一個人的寫入一個一個來用的鎖。跟建表用的鎖（db/schema.py）分開。
-WRITER_LOCK_PREFIX = "minyou-t-forum:writer:"
+WRITER_LOCK_PREFIX = "lkk-t-forum:writer:"
 
 
 class RateLimiter:

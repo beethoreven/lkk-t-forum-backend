@@ -22,9 +22,9 @@
 ### 系統架構
 
 ```
-minyou-t-forum/                 總覽用的 repo，把下面兩支掛在一起，本身不部署
-├── minyou-t-forum-backend/     ← 這支 repo：Flask API，部署在 Render
-└── lkk-t-forum-web/            前端：靜態網頁，部署在 GitHub Pages
+lkk-t-forum/                總覽用的 repo，把下面兩支掛在一起，本身不部署
+├── lkk-t-forum-backend/    ← 這支 repo：Flask API，部署在 Render
+└── lkk-t-forum-web/        前端：靜態網頁，部署在 GitHub Pages
 ```
 
 ```
@@ -360,9 +360,9 @@ This repo is the backend, written with Flask and storing data in PostgreSQL. The
 ### System Architecture
 
 ```
-minyou-t-forum/                 Overview repo that mounts the two below; never deployed itself
-├── minyou-t-forum-backend/     ← this repo: Flask API, deployed on Render
-└── lkk-t-forum-web/            Frontend: static pages, deployed on GitHub Pages
+lkk-t-forum/                Overview repo that mounts the two below; never deployed itself
+├── lkk-t-forum-backend/    ← this repo: Flask API, deployed on Render
+└── lkk-t-forum-web/        Frontend: static pages, deployed on GitHub Pages
 ```
 
 ```
